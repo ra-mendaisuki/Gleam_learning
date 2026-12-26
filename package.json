@@ -1,0 +1,12 @@
+{
+  "name": "gleam-dojo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ルーシーの Gleam 道場 ⭐ — Gleam製インタラクティブ Gleam 学習アプリ",
+  "scripts": {
+    "build": ".\\.tools\\gleam\\gleam.exe build",
+    "start": ".\\.tools\\gleam\\gleam.exe run -m gleam_dojo/server",
+    "test": ".\\.tools\\gleam\\gleam.exe test"
+  }
+}
