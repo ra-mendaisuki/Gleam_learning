@@ -166,26 +166,47 @@ pub fn evaluate_pipeline(
 
 fn build_gleam_snippet(puzzle: PipePuzzle, blocks: List(PipeBlock)) -> String {
   let pipe_lines = case blocks {
-    [] -> ["  " <> puzzle.initial_code]
+    [] -> ["    " <> puzzle.initial_code]
     _ -> [
-      "  " <> puzzle.initial_code,
-      ..list.map(blocks, fn(b) { "  |> " <> b.code_label })
+      "    " <> puzzle.initial_code,
+      ..list.map(blocks, fn(b) { "    |> " <> b.code_label })
     ]
   }
 
-  string.join(
+  let body_expr = string.join(pipe_lines, "\n")
+
+  // 実際に使われている標準ライブラリだけを賢く import する（Unused import 警告ゼロ！）
+  let imports =
     [
-      "import gleam/int",
-      "import gleam/list",
-      "import gleam/string",
-      "",
+      #("int.", "import gleam/int"),
+      #("list.", "import gleam/list"),
+      #("string.", "import gleam/string"),
+    ]
+    |> list.filter_map(fn(pair) {
+      let #(needle, import_line) = pair
+      case string.contains(body_expr, needle) {
+        True -> Ok(import_line)
+        False -> Error(Nil)
+      }
+    })
+
+  let header = case imports {
+    [] -> ""
+    _ -> string.join(imports, "\n") <> "\n\n"
+  }
+
+  header
+  <> string.join(
+    [
       "pub fn main() {",
       "  let result =",
-      ..list.map(pipe_lines, fn(l) { "  " <> l })
+      body_expr,
+      "",
+      "  echo result",
+      "}",
     ],
     "\n",
   )
-  <> "\n\n  echo result\n}"
 }
 
 // ============================================================================
@@ -271,10 +292,10 @@ pub fn all_puzzles() -> List(PipePuzzle) {
       available_blocks: [
         PipeBlock(
           id: "mul3",
-          code_label: "int.multiply(_, 3)",
+          code_label: "int.multiply(3)",
           in_type: TInt,
           out_type: TInt,
-          description: "整数を3倍にする",
+          description: "整数を3倍にする（第1引数に自動でパイプされる！）",
           apply: fn(v) {
             case v {
               VInt(n) -> VInt(n * 3)
@@ -284,7 +305,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "add4",
-          code_label: "int.add(_, 4)",
+          code_label: "int.add(4)",
           in_type: TInt,
           out_type: TInt,
           description: "整数に 4 を足す",
@@ -336,7 +357,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
       available_blocks: [
         PipeBlock(
           id: "filter_even",
-          code_label: "list.filter(_, int.is_even)",
+          code_label: "list.filter(int.is_even)",
           in_type: TListInt,
           out_type: TListInt,
           description: "偶数だけを残す",
@@ -349,7 +370,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "map_x10",
-          code_label: "list.map(_, fn(n) { n * 10 })",
+          code_label: "list.map(fn(n) { n * 10 })",
           in_type: TListInt,
           out_type: TListInt,
           description: "各要素を10倍にする",
@@ -387,7 +408,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
           },
         ),
       ],
-      hint: "`list.filter(_, int.is_even)` で `[2, 4, 6]` → `list.map` で `[20, 40, 60]` → `int.sum` で `120`！",
+      hint: "`list.filter(int.is_even)` で `[2, 4, 6]` → `list.map` で `[20, 40, 60]` → `int.sum` で `120`！",
     ),
     // パズル 4: CSV 文字列からの型安全な集計 (String -> List(String) -> List(Int) -> Int -> Bool)
     PipePuzzle(
@@ -401,7 +422,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
       available_blocks: [
         PipeBlock(
           id: "split_comma",
-          code_label: "string.split(_, \",\")",
+          code_label: "string.split(\",\")",
           in_type: TString,
           out_type: TListString,
           description: "カンマで区切って List(String) にする",
@@ -414,7 +435,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "filter_map_int",
-          code_label: "list.filter_map(_, int.parse)",
+          code_label: "list.filter_map(int.parse)",
           in_type: TListString,
           out_type: TListInt,
           description: "Ok になった数値だけ集めて List(Int) にする超便利関数！",
@@ -479,7 +500,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "sort_asc",
-          code_label: "list.sort(_, int.compare)",
+          code_label: "list.sort(int.compare)",
           in_type: TListInt,
           out_type: TListInt,
           description: "小さい順（昇順）にソートする",
@@ -505,7 +526,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "take2",
-          code_label: "list.take(_, 2)",
+          code_label: "list.take(2)",
           in_type: TListInt,
           out_type: TListInt,
           description: "先頭から2つだけ取り出す",
@@ -518,7 +539,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "map_to_str",
-          code_label: "list.map(_, int.to_string)",
+          code_label: "list.map(int.to_string)",
           in_type: TListInt,
           out_type: TListString,
           description: "List(Int) を List(String) に変換する",
@@ -531,7 +552,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "join_slash",
-          code_label: "string.join(_, \" / \")",
+          code_label: "string.join(\" / \")",
           in_type: TListString,
           out_type: TString,
           description: "文字列リストを \" / \" で連結する",
@@ -543,7 +564,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
           },
         ),
       ],
-      hint: "`unique` → `sort` → `reverse` → `take(_, 2)` で `[95, 80]` を作ってから、`list.map(_, int.to_string)` → `string.join(_, \" / \")` だ！",
+      hint: "`unique` → `sort` → `reverse` → `take(2)` で `[95, 80]` を作ってから、`list.map(int.to_string)` → `string.join(\" / \")` だ！",
     ),
     // パズル 6: 秘密の呪文デコーダー
     PipePuzzle(
@@ -570,7 +591,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "map_upper",
-          code_label: "list.map(_, string.uppercase)",
+          code_label: "list.map(string.uppercase)",
           in_type: TListString,
           out_type: TListString,
           description: "リスト内の各文字列を大文字にする",
@@ -583,7 +604,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "join_space",
-          code_label: "string.join(_, \" \")",
+          code_label: "string.join(\" \")",
           in_type: TListString,
           out_type: TString,
           description: "スペース区切りで1つの String に結合",
@@ -596,7 +617,7 @@ pub fn all_puzzles() -> List(PipePuzzle) {
         ),
         PipeBlock(
           id: "drop_first",
-          code_label: "list.drop(_, 1)",
+          code_label: "list.drop(1)",
           in_type: TListString,
           out_type: TListString,
           description: "先頭1要素を捨てる（罠ブロック！）",

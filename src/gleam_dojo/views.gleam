@@ -496,7 +496,7 @@ fn view_quest_console(
         tea.text("🖥️ Gleam コンパイラ ＆ 実行コンソール"),
       ]),
       case exec_opt {
-        Some(ExecSuccess(_, ms)) | Some(ExecCompileError(_, _, ms)) ->
+        Some(ExecSuccess(_, _, ms)) | Some(ExecCompileError(_, _, ms)) ->
           tea.span([tea.class("duration-pill")], [
             tea.text("⚡ " <> int.to_string(ms) <> " ms"),
           ])
@@ -511,7 +511,7 @@ fn view_quest_console(
           ),
         ])
 
-      Some(ExecSuccess(stdout, _)) ->
+      Some(ExecSuccess(stdout, warnings, _)) ->
         tea.div([tea.class("console-body")], [
           tea.pre([tea.class("stdout-box")], [
             tea.text(case string.trim(stdout) {
@@ -519,6 +519,7 @@ fn view_quest_console(
               s -> s
             }),
           ]),
+          view_compiler_warnings(warnings),
           case verdict_opt {
             Some(QuestPassed(got_bonus, bonus_label)) ->
               tea.div([tea.class("verdict-pass")], [
@@ -577,6 +578,19 @@ fn view_quest_console(
         tea.div([tea.class("verdict-error")], [tea.text("⚠️ " <> msg)])
     },
   ])
+}
+
+fn view_compiler_warnings(warnings: String) -> Element(Msg) {
+  case string.trim(warnings) {
+    "" -> tea.empty()
+    w ->
+      tea.div([tea.class("compiler-warning-box")], [
+        tea.div([tea.class("compiler-warning-title")], [
+          tea.text("💡 コンパイラからの改善ヒント（警告 — プログラムの実行自体は成功しています！）"),
+        ]),
+        tea.pre([tea.class("warning-pre")], [tea.text(w)]),
+      ])
+  }
 }
 
 fn view_compile_error_box(
@@ -1004,7 +1018,7 @@ fn view_playground_tab(model: Model) -> Element(Msg) {
             tea.text("🖥️ 実行出力 & ルーシーのコンパイラ診断"),
           ]),
           case model.playground_result {
-            Some(ExecSuccess(_, ms)) | Some(ExecCompileError(_, _, ms)) ->
+            Some(ExecSuccess(_, _, ms)) | Some(ExecCompileError(_, _, ms)) ->
               tea.span([tea.class("duration-pill")], [
                 tea.text("⚡ " <> int.to_string(ms) <> " ms"),
               ])
@@ -1018,12 +1032,15 @@ fn view_playground_tab(model: Model) -> Element(Msg) {
                 "自由に Gleam コードを書いて「▶ 本物の Gleam で実行」を押してみよう！\nio.println や echo の出力、そして型エラー時の日本語解説がここに表示されます ⭐",
               ),
             ])
-          Some(ExecSuccess(stdout, _)) ->
-            tea.pre([tea.class("stdout-box tall-out")], [
-              tea.text(case string.trim(stdout) {
-                "" -> "(正常終了・標準出力なし)"
-                s -> s
-              }),
+          Some(ExecSuccess(stdout, warnings, _)) ->
+            tea.div([tea.class("console-body")], [
+              tea.pre([tea.class("stdout-box tall-out")], [
+                tea.text(case string.trim(stdout) {
+                  "" -> "(正常終了・標準出力なし)"
+                  s -> s
+                }),
+              ]),
+              view_compiler_warnings(warnings),
             ])
           Some(ExecCompileError(stderr, advice, _)) ->
             view_compile_error_box(stderr, advice)
@@ -1082,7 +1099,7 @@ fn view_reference_tab(model: Model) -> Element(Msg) {
               tea.button(
                 [
                   tea.class("btn-tiny"),
-                  tea.on_click(TrySnippetInPlayground(card.code)),
+                  tea.on_click(TrySnippetInPlayground(card.playground_code)),
                 ],
                 [tea.text("🧪 プレイグラウンドで試す")],
               ),

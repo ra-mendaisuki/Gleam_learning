@@ -67,7 +67,7 @@ pub type Quest {
 
 /// コード実行 API (`/api/run`) からのレスポンス結果
 pub type ExecOutcome {
-  ExecSuccess(stdout: String, duration_ms: Int)
+  ExecSuccess(stdout: String, warnings: String, duration_ms: Int)
   ExecCompileError(stderr: String, advice: LucyAdvice, duration_ms: Int)
   ExecSystemError(message: String)
 }

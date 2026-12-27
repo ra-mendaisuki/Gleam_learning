@@ -66,6 +66,14 @@ pub fn pipe_puzzle_engine_test() {
     pipe_game.evaluate_pipeline(p1, ["trim", "upper", "prefix_star"])
   assert solved_eval.is_solved == True
 
+  // Stage 1 の生成コードに不要な import (gleam/int, gleam/list) が含まれないことを検証！
+  assert string.contains(
+    solved_eval.generated_gleam_code,
+    "import gleam/string",
+  )
+  assert !string.contains(solved_eval.generated_gleam_code, "import gleam/int")
+  assert !string.contains(solved_eval.generated_gleam_code, "import gleam/list")
+
   // 型エラーのパイプライン: str_len (String -> Int) の直後に upper (String -> String) を接続
   let err_eval = pipe_game.evaluate_pipeline(p1, ["str_len", "upper"])
   assert err_eval.is_solved == False

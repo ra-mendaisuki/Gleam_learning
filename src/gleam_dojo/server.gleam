@@ -3,9 +3,9 @@
 //// `gleam run -m gleam_dojo/server` で起動する開発＆コード実行サーバーです！
 //// - 静的ファイル配信（`public/` およびコンパイル済み `build/dev/javascript/`）
 //// - `POST /api/run`：ユーザーがブラウザで書いた Gleam コードを `.sandbox_runner` で
-////   **本物の Gleam コンパイラ (`gleam run --no-print-progress`)** にかけて実行し、
-////   エラー時は `error_helper`（フロントエンドと共有している Gleam モジュール！）で
-////   日本語アドバイスを添えて JSON レスポンスを返します。
+////   **1. `gleam build --no-print-progress`（コンパイル・型チェック・警告取得）**
+////   **2. Node.js 実行（純粋な `io.println` / `echo` 出力取得）**
+////   の2段階に分離して実行し、警告と標準出力が混ざらないクリーンな結果を返します。
 
 import gleam/dynamic/decode
 import gleam/int
@@ -50,13 +50,13 @@ fn handle_run_request(raw_body: String, reply: fn(String) -> Nil) -> Nil {
         Ok(valid_code) -> {
           ffi_execute_gleam_sandbox(
             valid_code,
-            fn(exit_code, stdout, stderr, timed_out, duration_ms) {
+            fn(exit_code, runtime_out, compiler_diag, timed_out, duration_ms) {
               let response_json =
                 build_run_response(
                   valid_code,
                   exit_code,
-                  stdout,
-                  stderr,
+                  runtime_out,
+                  compiler_diag,
                   timed_out,
                   duration_ms,
                 )
@@ -93,8 +93,8 @@ pub fn validate_playground_code(code: String) -> Result(String, String) {
 pub fn build_run_response(
   source_code: String,
   exit_code: Int,
-  stdout: String,
-  stderr: String,
+  runtime_out: String,
+  compiler_diag: String,
   timed_out: Bool,
   duration_ms: Int,
 ) -> String {
@@ -104,24 +104,22 @@ pub fn build_run_response(
     False ->
       case exit_code == 0 {
         True -> {
-          // Gleam の `echo` デバッグ出力は stderr に出ることがあるため、成功時は両方を見やすく結合！
-          let combined_output = combine_outputs(stderr, stdout)
           json.object([
             #("status", json.string("ok")),
-            #("stdout", json.string(combined_output)),
+            #("stdout", json.string(string.trim_end(runtime_out))),
+            #("warnings", json.string(string.trim_end(compiler_diag))),
             #("duration_ms", json.int(duration_ms)),
           ])
           |> json.to_string
         }
 
         False -> {
-          let raw_err = combine_outputs(stderr, stdout)
-          let clean_err = sanitize_paths(raw_err)
-          let advice = error_helper.analyze_error(clean_err, source_code)
+          let raw_err = combine_outputs(compiler_diag, runtime_out)
+          let advice = error_helper.analyze_error(raw_err, source_code)
 
           json.object([
             #("status", json.string("compile_error")),
-            #("stderr", json.string(clean_err)),
+            #("stderr", json.string(raw_err)),
             #("duration_ms", json.int(duration_ms)),
             #("advice_title", json.string(advice.title)),
             #("advice_explanation", json.string(advice.explanation)),
@@ -142,12 +140,6 @@ fn combine_outputs(first: String, second: String) -> String {
     True, False -> b
     False, False -> a <> "\n" <> b
   }
-}
-
-fn sanitize_paths(text: String) -> String {
-  // フルパスのノイズを減らして見やすく整形
-  text
-  |> string.replace("\\", "/")
 }
 
 fn encode_system_error(message: String) -> String {

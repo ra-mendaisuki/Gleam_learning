@@ -3,10 +3,19 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 const PROJECT_ROOT = process.cwd();
 const SANDBOX_DIR = path.join(PROJECT_ROOT, ".sandbox_runner");
 const SANDBOX_SRC = path.join(SANDBOX_DIR, "src", "playground_runner.gleam");
+const BUILT_ENTRY = path.join(
+  SANDBOX_DIR,
+  "build",
+  "dev",
+  "javascript",
+  "playground_runner",
+  "playground_runner.mjs",
+);
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -32,78 +41,153 @@ function resolveGleamBinary() {
   return "gleam";
 }
 
+// ANSI エスケープ除去 ＆ 長いローカルパスをすっきり "src/playground.gleam" に整形
+function cleanDiagnosticText(raw) {
+  return raw
+    .replace(/\x1B\[[0-9;]*[A-Za-z]/g, "")
+    .replace(
+      /[A-Za-z]:[\\/][^\s:]*?[\\/]\.sandbox_runner[\\/]src[\\/]playground_runner\.gleam/g,
+      "src/playground.gleam",
+    )
+    .replace(/[^\s:]*?\.sandbox_runner[\\/]src[\\/]playground_runner\.gleam/g, "src/playground.gleam")
+    .replace(/src[\\/]playground_runner\.gleam/g, "src/playground.gleam");
+}
+
+function runSubprocess(cmd, args, cwd, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      env: { ...process.env, NO_COLOR: "1" },
+      windowsHide: true,
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let finished = false;
+
+    const timer = setTimeout(() => {
+      if (!finished) {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < 64_000) stdout += chunk.toString("utf8");
+    });
+
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < 64_000) stderr += chunk.toString("utf8");
+    });
+
+    child.on("error", (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode: 1,
+        stdout,
+        stderr: stderr + "\n実行エラー: " + String(err),
+        timedOut: false,
+      });
+    });
+
+    child.on("close", (exitCode) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode: exitCode ?? 1,
+        stdout,
+        stderr,
+        timedOut,
+      });
+    });
+  });
+}
+
 // 連続クリック時もファイル競合しないよう実行キューで直列化
 let runQueue = Promise.resolve();
 
 export function executeGleamSandbox(code, onDone) {
   runQueue = runQueue
     .catch(() => {})
-    .then(
-      () =>
-        new Promise((resolve) => {
-          const startedAt = Date.now();
-          try {
-            fs.mkdirSync(path.dirname(SANDBOX_SRC), { recursive: true });
-            fs.writeFileSync(SANDBOX_SRC, code, "utf8");
-          } catch (err) {
-            onDone(1, "", "ファイル書き込み失敗: " + String(err), false, 0);
-            resolve();
+    .then(async () => {
+      const startedAt = Date.now();
+      try {
+        fs.mkdirSync(path.dirname(SANDBOX_SRC), { recursive: true });
+        fs.writeFileSync(SANDBOX_SRC, code, "utf8");
+      } catch (err) {
+        onDone(1, "", "ファイル書き込み失敗: " + String(err), false, 0);
+        return;
+      }
+
+      // Phase 1: gleam build でコンパイルエラーと警告を純粋に取得！
+      const gleamBin = resolveGleamBinary();
+      const buildRes = await runSubprocess(
+        gleamBin,
+        ["build", "--no-print-progress"],
+        SANDBOX_DIR,
+        8000,
+      );
+
+      if (buildRes.timedOut) {
+        onDone(1, "", "", true, Date.now() - startedAt);
+        return;
+      }
+
+      const compilerDiag = cleanDiagnosticText(
+        [buildRes.stderr, buildRes.stdout].filter((s) => s.trim()).join("\n"),
+      );
+
+      if (buildRes.exitCode !== 0) {
+        onDone(buildRes.exitCode, "", compilerDiag, false, Date.now() - startedAt);
+        return;
+      }
+
+      // Phase 2: ビルド済み JS モジュールの main() を Node.js で実行（警告が標準出力に混ざらない！）
+      const entryUrl = pathToFileURL(BUILT_ENTRY).href;
+      const runnerScript = `
+        import(${JSON.stringify(entryUrl)}).then((m) => {
+          if (typeof m.main !== "function") {
+            console.error("error: 公開エントリーポイント pub fn main() が見つかりません。");
+            process.exitCode = 1;
             return;
           }
+          m.main();
+        });
+      `;
 
-          const gleamBin = resolveGleamBinary();
-          const child = spawn(gleamBin, ["run", "--no-print-progress"], {
-            cwd: SANDBOX_DIR,
-            env: { ...process.env, NO_COLOR: "1" },
-            windowsHide: true,
-          });
+      const execRes = await runSubprocess(
+        process.execPath,
+        ["--input-type=module", "-e", runnerScript],
+        SANDBOX_DIR,
+        8000,
+      );
 
-          let stdout = "";
-          let stderr = "";
-          let timedOut = false;
-          let finished = false;
+      const ms = Date.now() - startedAt;
+      if (execRes.timedOut) {
+        onDone(1, "", "", true, ms);
+        return;
+      }
 
-          const timer = setTimeout(() => {
-            if (!finished) {
-              timedOut = true;
-              child.kill("SIGKILL");
-            }
-          }, 8000);
+      if (execRes.exitCode !== 0) {
+        const errText = cleanDiagnosticText(
+          [execRes.stderr, execRes.stdout].filter((s) => s.trim()).join("\n"),
+        );
+        onDone(execRes.exitCode, "", errText, false, ms);
+        return;
+      }
 
-          child.stdout.on("data", (chunk) => {
-            if (stdout.length < 64_000) stdout += chunk.toString("utf8");
-          });
+      // Gleam の echo は Node の stderr に、io.println は stdout に出力されるため両方クリーンに結合
+      const runtimeParts = [execRes.stderr.trimEnd(), execRes.stdout.trimEnd()].filter(
+        (s) => s.length > 0,
+      );
+      const runtimeOut = cleanDiagnosticText(runtimeParts.join("\n"));
 
-          child.stderr.on("data", (chunk) => {
-            if (stderr.length < 64_000) stderr += chunk.toString("utf8");
-          });
-
-          child.on("error", (err) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timer);
-            const ms = Date.now() - startedAt;
-            onDone(1, stdout, "Gleam 実行エラー: " + String(err), false, ms);
-            resolve();
-          });
-
-          child.on("close", (exitCode) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timer);
-            const ms = Date.now() - startedAt;
-            const stripAnsi = (s) => s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, "");
-            onDone(
-              exitCode ?? 1,
-              stripAnsi(stdout),
-              stripAnsi(stderr),
-              timedOut,
-              ms,
-            );
-            resolve();
-          });
-        }),
-    );
+      onDone(0, runtimeOut, compilerDiag, false, ms);
+    });
 }
 
 function serveStaticFile(reqUrl, res) {

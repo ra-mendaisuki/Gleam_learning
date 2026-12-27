@@ -323,7 +323,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let user_code = current_quest_code(model)
 
       case outcome {
-        ExecSuccess(stdout, _) -> {
+        ExecSuccess(stdout, _, _) -> {
           let check = quests.verify_quest(quest, stdout, user_code)
           case check {
             QuestPassed(got_bonus, _) -> {
@@ -704,9 +704,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     PlaygroundRunCompleted(raw_json) -> {
       let outcome = decode_exec_response(raw_json)
       let #(mood, speech) = case outcome {
-        ExecSuccess(_, ms) -> #(
+        ExecSuccess(_, "", ms) -> #(
           Happy,
           "実行成功！（" <> int.to_string(ms) <> "ms）自由にコードを書き換えて試してみてね ⭐",
+        )
+        ExecSuccess(_, _, ms) -> #(
+          Happy,
+          "実行成功！（"
+            <> int.to_string(ms)
+            <> "ms）※ 未使用の変数や import についてのヒントも下に出ているよ 💡",
         )
         ExecCompileError(_, advice, _) -> #(
           Thinking,
@@ -734,54 +740,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       tea.none(),
     )
 
-    TrySnippetInPlayground(snippet) -> {
-      let full_code = wrap_snippet_for_playground(snippet)
-      #(
-        Model(
-          ..model,
-          active_tab: PlaygroundTab,
-          playground_code: full_code,
-          playground_result: None,
-          lucy_mood: Excited,
-          lucy_speech: "チートシートのコードをプレイグラウンドに展開したよ！▶ 実行してみよう 🧪",
-        ),
-        tea.none(),
-      )
-    }
+    TrySnippetInPlayground(full_code) -> #(
+      Model(
+        ..model,
+        active_tab: PlaygroundTab,
+        playground_code: full_code,
+        playground_result: None,
+        lucy_mood: Excited,
+        lucy_speech: "チートシートのコードをプレイグラウンドに展開したよ！▶ 実行してみよう 🧪",
+      ),
+      tea.none(),
+    )
   }
-}
-
-fn wrap_snippet_for_playground(snippet: String) -> String {
-  case string.contains(snippet, "pub fn main") {
-    True -> snippet
-    False ->
-      string.join(
-        [
-          "import gleam/float",
-          "import gleam/int",
-          "import gleam/io",
-          "import gleam/list",
-          "import gleam/option.{type Option, None, Some}",
-          "import gleam/result",
-          "import gleam/string",
-          "",
-          "pub fn main() {",
-          "  let sample = {",
-          indent_lines(snippet, "    "),
-          "  }",
-          "  echo sample",
-          "}",
-        ],
-        "\n",
-      )
-  }
-}
-
-fn indent_lines(text: String, prefix: String) -> String {
-  text
-  |> string.split("\n")
-  |> list.map(fn(line) { prefix <> line })
-  |> string.join("\n")
 }
 
 fn remove_at(items: List(a), target_idx: Int) -> List(a) {
@@ -806,8 +776,15 @@ pub fn decode_exec_response(raw_json: String) -> ExecOutcome {
     case status {
       "ok" -> {
         use stdout <- decode.field("stdout", decode.string)
+        use warnings <- decode.optional_field("warnings", "", decode.string)
         use duration_ms <- decode.field("duration_ms", decode.int)
-        decode.success(ExecSuccess(stdout:, duration_ms:))
+        let #(clean_stdout, clean_warnings) =
+          normalize_success_output(stdout, warnings)
+        decode.success(ExecSuccess(
+          stdout: clean_stdout,
+          warnings: clean_warnings,
+          duration_ms:,
+        ))
       }
       "compile_error" -> {
         use stderr <- decode.field("stderr", decode.string)
@@ -839,6 +816,41 @@ pub fn decode_exec_response(raw_json: String) -> ExecOutcome {
     Ok(outcome) -> outcome
     Error(_) ->
       ExecSystemError("レスポンスの解析に失敗しました: " <> string.slice(raw_json, 0, 200))
+  }
+}
+
+/// サーバー再起動前の旧レスポンス形式でも warning と標準出力をきれいに分離する互換ヘルパー
+fn normalize_success_output(
+  stdout: String,
+  warnings: String,
+) -> #(String, String) {
+  case
+    warnings != "" || !string.starts_with(string.trim_start(stdout), "warning:")
+  {
+    True -> #(stdout, warnings)
+    False -> split_legacy_warnings(string.split(stdout, "\n\n"), [])
+  }
+}
+
+fn split_legacy_warnings(
+  blocks: List(String),
+  acc_warnings: List(String),
+) -> #(String, String) {
+  case blocks {
+    [] -> #("", string.join(list.reverse(acc_warnings), "\n\n"))
+    [first, ..rest] -> {
+      let trimmed = string.trim_start(first)
+      case
+        string.starts_with(trimmed, "warning:")
+        || string.starts_with(trimmed, "Hint:")
+      {
+        True -> split_legacy_warnings(rest, [first, ..acc_warnings])
+        False -> #(
+          string.join([first, ..rest], "\n\n"),
+          string.join(list.reverse(acc_warnings), "\n\n"),
+        )
+      }
+    }
   }
 }
 
